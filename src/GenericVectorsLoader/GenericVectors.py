@@ -7,9 +7,10 @@ import awkward as ak
 
 from matplotlib import pyplot as plt
 
+mass_neutron  = 0.93956542194
+
 
 nuisance_flat_tree_vars = [ 'Mode',
-                            'GENIEResCode',
                             'cc',
                             'PDGnu',
                             'Enu_true',
@@ -29,15 +30,6 @@ nuisance_flat_tree_vars = [ 'Mode',
                             'W_genie',
                             'x',
                             'y',
-                            'Erecoil_minerva',
-                            'Erecoil_charged',
-                            'EavAlt',
-                            'Emiss',
-                            'pmiss',
-                            'Emiss_preFSI',
-                            'pmiss_preFSI',
-                            'CosThetaAdler',
-                            'PhiAdler',
                             'dalphat',
                             'dpt',
                             'dphit',
@@ -67,24 +59,10 @@ nuisance_flat_tree_vars = [ 'Mode',
                             'fScaleFactor',
                             'CustomWeight',
                             'CustomWeightArray',
-                            'flagCCINC',
-                            'flagNCINC',
-                            'flagCCQE',
                             'flagCC0pi',
-                            'flagCCQELike',
-                            'flagNCEL',
-                            'flagNC0pi',
-                            'flagCCcoh',
-                            'flagNCcoh',
-                            'flagCC1pip',
-                            'flagNC1pip',
-                            'flagCC1pim',
-                            'flagNC1pim',
-                            'flagCC1pi0',
-                            'flagNC1pi0',
-                            'flagCC0piMINERvA',
-                            'flagCC0Pi_T2K_AnaI',
-                            'flagCC0Pi_T2K_AnaII']
+                            'flagCCQELike'
+                            ]
+
 
 nu_fine_binning = [0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.35, 0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 
                    0.75, 0.8, 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25, 1.3, 1.35, 1.4, 1.45, 
@@ -108,20 +86,96 @@ class GenericVector():
     def __init__(self, inputfile):
         self.input_file = inputfile
         self.data = self._load_data()
-        #self.calculate_true_dpt()
+        self._add_dpt_lki_smearing()
 
-    def calculate_true_dpt(self):
-        """Create new column called 'true_dpt' which calculates transverse kinematic imbalance for outgoing nucleon and lepton"""
-        """TODO: Need to write more that true_dpt. generalize data.iterrows() to add dpt and visible energy LKI"""
-    
-        px = ak.Array(self.data["px"].to_list())  # convert to a uniform awkward array
-        py = ak.Array(self.data["py"].to_list())
-        self.data['true_dpt'] =  ak.where(
-                                ((ak.num(px) >= 2) & (ak.num(py) >=2)),
-                                np.sqrt((px[:, 0] + px[:, 1])**2 + (py[:, 0] + py[:, 1])**2),
-                                -9999.0
-                            )
+    def smear(self, array, sigma):
+        """Apply Gaussian smearing to a jagged array."""
+        flat = ak.flatten(array)
+        noise = np.random.normal(0, sigma, len(flat))
+        return ak.unflatten(flat + noise, ak.num(array))
 
+
+    def _add_dpt_lki_smearing(self):
+        sigma_had = 0.1**2
+        sigma_lep = 0.04**2
+        cols = ["px_vert", "py_vert", "pz_vert", "pdg_vert", "E_vert"]
+        ak_array = ak.Array({col: self.data[col].to_list() for col in cols})
+
+
+        pdg = ak_array["pdg_vert"]
+        px = ak_array["px_vert"]
+        py = ak_array["py_vert"]
+        pz = ak_array["pz_vert"]
+        energy = ak_array["E_vert"]
+
+        # PDG codes
+        lepton_mask = (abs(pdg) == 11) | (abs(pdg) == 13) | (abs(pdg) == 15)
+        neutron_mask = (pdg == 2112)
+
+        # Select components for leptons and neutrons
+        px_lep = ak.mask(px, lepton_mask)
+        py_lep = ak.mask(py, lepton_mask)
+        pz_lep = ak.mask(pz, lepton_mask)
+        E_lep = ak.max(ak.mask(energy, lepton_mask),axis=1)
+
+        px_neu = ak.mask(px, neutron_mask)
+        py_neu = ak.mask(py, neutron_mask)
+        pz_neu = ak.mask(pz, neutron_mask)
+        E_neu = ak.max(ak.mask(energy, neutron_mask),axis=1)
+
+        E_lep = ak.fill_none(E_lep, 0)
+        E_neu = ak.fill_none(E_neu, 0)
+
+        # Apply smearing only where data exists
+        px_lep_smeared = self.smear(ak.fill_none(px_lep, 0), sigma_lep)
+        py_lep_smeared = self.smear(ak.fill_none(py_lep, 0), sigma_lep)
+        pz_lep_smeared = self.smear(ak.fill_none(pz_lep, 0), sigma_lep)
+
+        px_neu_smeared = self.smear(ak.fill_none(px_neu, 0), sigma_had)
+        py_neu_smeared = self.smear(ak.fill_none(py_neu, 0), sigma_had)
+        pz_neu_smeared = self.smear(ak.fill_none(pz_neu, 0), sigma_had)
+
+        # Reapply masks so missing values are None (not zero)
+        ak_array["px_smeared_lep"] = ak.fill_none(ak.max(ak.mask(px_lep_smeared, lepton_mask),axis=1),np.nan)
+        ak_array["py_smeared_lep"] = ak.fill_none(ak.max(ak.mask(py_lep_smeared, lepton_mask),axis=1),np.nan)
+        ak_array["pz_smeared_lep"] = ak.fill_none(ak.max(ak.mask(pz_lep_smeared, lepton_mask),axis=1),np.nan)
+
+        ak_array["px_smeared_neu"] = ak.fill_none(ak.max(ak.mask(px_neu_smeared, neutron_mask),axis=1),np.nan)
+        ak_array["py_smeared_neu"] = ak.fill_none(ak.max(ak.mask(py_neu_smeared, neutron_mask),axis=1),np.nan)
+        ak_array["pz_smeared_neu"] = ak.fill_none(ak.max(ak.mask(pz_neu_smeared, neutron_mask),axis=1),np.nan)
+
+        ak_array["px_true_lep"] = ak.fill_none(ak.max(ak.mask(px_lep, lepton_mask),axis=1),np.nan)
+        ak_array["py_true_lep"] = ak.fill_none(ak.max(ak.mask(py_lep, lepton_mask),axis=1),np.nan)
+        ak_array["pz_true_lep"] = ak.fill_none(ak.max(ak.mask(pz_lep, lepton_mask),axis=1),np.nan)
+
+        ak_array["px_true_neu"] = ak.fill_none(ak.max(ak.mask(px_neu, neutron_mask),axis=1),np.nan)
+        ak_array["py_true_neu"] = ak.fill_none(ak.max(ak.mask(py_neu, neutron_mask),axis=1),np.nan)
+        ak_array["pz_true_neu"] = ak.fill_none(ak.max(ak.mask(pz_neu, neutron_mask),axis=1),np.nan)
+
+        ak_array['Evis'] = E_lep + E_neu - mass_neutron
+
+        ak_array['dpt_s'] = np.sqrt((ak_array['px_smeared_lep']+ak_array['px_smeared_neu'])**2 + (ak_array['py_smeared_lep']+ak_array['py_smeared_neu'])**2)
+        ak_array['dpt_true'] = np.sqrt((ak_array['px_true_lep']+ak_array['px_true_neu'])**2 + (ak_array['py_true_lep']+ak_array['py_true_neu'])**2)
+        
+        ak_array['lki_s'] = (ak_array['pz_smeared_lep'] + ak_array['pz_smeared_neu']) - ak_array['Evis']
+        ak_array['lki_true'] = (ak_array['pz_true_lep'] + ak_array['pz_true_neu']) - ak_array['Evis']
+        
+
+        self.data['px_s_lep'] = ak_array['px_smeared_lep']
+        self.data['py_s_lep'] = ak_array['py_smeared_lep']
+        self.data['pz_s_lep'] = ak_array['pz_smeared_lep']
+
+        self.data['px_s_neu'] = ak_array['px_smeared_neu']
+        self.data['py_s_neu'] = ak_array['py_smeared_neu']
+        self.data['pz_s_neu'] = ak_array['pz_smeared_neu']
+
+        self.data['Evis'] = ak_array['Evis']*1000
+        self.data['dpt_s'] = ak_array['dpt_s']*1000
+        self.data['lki_s'] = ak_array['lki_s']*1000
+        self.data['dpt_true'] = ak_array['dpt_true']*1000
+        self.data['lki_true'] = ak_array['lki_true']*1000
+
+        
     def draw(self, var, ax, bins=None):
         """ Draw histogram of variable. Return bins (in case overlaying with another variable of another source)"""
         stats = self.data[var].describe()
@@ -153,7 +207,24 @@ class GenericVector():
     def _load_data(self):
         """Internal method for loading data into a pandas dataframe from uproot"""
         with uproot.open(self.input_file)["FlatTree_VARS"] as f:
-            df = f.arrays(library='pd')
+            df = f.arrays(nuisance_flat_tree_vars,library='pd')
+        df = df.query('flagCC0pi == 1')
+
+        conditions = [
+            (df["tgt"] == 1000010010) & (df["Mode"] == -1),
+            (df["tgt"] == 1000060120) & (df["Mode"] == -1),
+            df["Mode"].isin([-11, -12, -13]),
+            (df["Mode"] == -2)
+        ]
+
+        choices = [
+            "Hydrogen CCQE",
+            "Carbon CCQE",
+            "1pi",
+            "2p2h"
+        ]
+
+        df["Interaction Type"] = np.select(conditions, choices, default="")
         return df
 
     def get_mode_summary_stats(self):
